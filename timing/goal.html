@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<link rel="manifest" href="manifest.json">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>ゴール計測</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="header">
+  <div class="row">
+    <div class="row" style="gap:8px"><a href="index.html" class="title goal">ゴール計測</a><span id="runBadge" class="run">-本目</span></div>
+    <select id="timerSel" onchange="App.setTimer(this.value)">
+      <option value="1">Timer 1</option><option value="2">Timer 2</option><option value="3">Timer 3</option>
+    </select>
+  </div>
+  <div class="bar">
+    <span id="net">●</span>
+    <span><span id="pending">未送信 0件</span>
+      <button class="btn-s" onclick="App.sync()">送信</button>
+      <button class="btn-s gray" onclick="App.exportCSV()">CSV</button></span>
+  </div>
+</div>
+<div id="alert" class="alert"></div>
+
+<button class="btn-big goal" style="margin-top:10px" onclick="capture()">ゴール通過</button>
+
+<div class="label">未確定のタイム（タップで選択）</div>
+<div class="stack" id="stack"></div>
+
+<div class="card">
+  <div class="small">紐付ける選手（自動で次に来る選手を表示）</div>
+  <div class="bib" id="bib" style="font-size:40px">BIB --</div>
+  <div class="name" id="name" style="font-size:18px">---</div>
+  <select id="picker" class="picker" style="margin-bottom:6px" onchange="pick(this.value)"></select>
+  <div class="nav" style="margin-bottom:0">
+    <button class="btn-nav" onclick="move(-1)">◀ 前</button>
+    <button class="btn-nav" onclick="move(1)">次 ▶</button>
+  </div>
+</div>
+
+<button class="btn-mid" onclick="assign()">このタイムを紐付ける</button>
+<button class="btn-st" onclick="df()">DF（途中棄権）</button>
+
+<div class="label" style="margin-top:12px">この端末の直近の記録</div>
+<div class="log" id="log">まだありません</div>
+
+<div class="modal" id="modal"><div class="modal-box">
+  <div class="modal-title" id="mTitle"></div><div class="modal-text" id="mText"></div>
+  <div class="modal-btns"><button class="cancel" id="mCancel">キャンセル</button><button class="ok" id="mOk">実行</button></div>
+</div></div>
+
+<script src="config.js"></script>
+<script src="app.js"></script>
+<script>
+var STACK_KEY = 'ski_v2_goal_stack';
+var stack = JSON.parse(localStorage.getItem(STACK_KEY) || '[]');   // 押したけれど未紐付けのタイム
+var selT = 0;        // 選択中のタイム
+var idx = -1;        // 選択中の選手
+var manual = false;  // 手で選手を選んだか（選んだら自動候補で上書きしない）
+
+function saveStack() { localStorage.setItem(STACK_KEY, JSON.stringify(stack)); }
+function people() { return App.view(); }
+
+// 次に来る選手：スタート済みで、このタイマーのゴールがまだで、DS/DFでない人のうち、出走順が一番早い人
+function candidate(v) {
+  var t = App.timer() - 1;
+  for (var i = 0; i < v.length; i++) {
+    var p = v[i];
+    if (p.status || p.g[t]) continue;
+    if (p.s.some(function (x) { return x; })) return i;
+  }
+  // スタートの記録がまだ届いていないときは、ゴール未記録の最初の人
+  for (var j = 0; j < v.length; j++) if (!v[j].status && !v[j].g[t]) return j;
+  return v.length - 1;
+}
+
+function draw() {
+  var v = people();
+  // タイムの一覧
+  var box = document.getElementById('stack');
+  box.innerHTML = '';
+  if (!stack.length) box.innerHTML = '<div class="stack-empty">未確定のタイムはありません</div>';
+  if (selT >= stack.length) selT = Math.max(0, stack.length - 1);
+  stack.forEach(function (t, i) {
+    var d = document.createElement('div');
+    d.className = 'stack-item' + (i === selT ? ' sel' : '');
+    d.onclick = function () { selT = i; draw(); };
+    d.innerHTML = '<span>' + (i + 1) + '. ' + t + '</span>';
+    var b = document.createElement('button'); b.className = 'del'; b.textContent = '削除';
+    b.onclick = function (e) { e.stopPropagation(); stack.splice(i, 1); saveStack(); draw(); };
+    d.appendChild(b); box.appendChild(d);
+  });
+  if (!v.length) return;
+  if (!manual || idx < 0) idx = candidate(v);
+  var p = v[idx];
+  document.getElementById('bib').textContent = 'BIB ' + p.bib;
+  document.getElementById('name').textContent = p.name + '（' + p.gender + ' ' + p.category + '）';
+  var sel = document.getElementById('picker');
+  sel.innerHTML = '';
+  v.forEach(function (q, i) {
+    var o = document.createElement('option'); o.value = i;
+    o.textContent = q.order + '. Bib ' + q.bib + ' ' + q.name + ' [' + App.label(q, 'g') + ']';
+    sel.appendChild(o);
+  });
+  sel.value = idx;
+  // ログ
+  var mine = App.records().filter(function (r) { return r.type !== 'start'; }).slice(-6).reverse();
+  document.getElementById('log').textContent = mine.length ? mine.map(function (r) {
+    return (r.error ? '× ' : r.synced ? '✓ ' : '… ') + r.run + '本目 T' + r.timer + ' Bib ' + r.bib + ' → ' + r.value + (r.error ? '（' + r.error + '）' : '');
+  }).join('\n') : 'まだありません';
+}
+
+function capture() {
+  stack.push(App.now()); saveStack();
+  navigator.vibrate && navigator.vibrate(60);
+  draw();
+}
+
+function move(d) { var v = people(); manual = true; idx = Math.max(0, Math.min(v.length - 1, idx + d)); draw(); }
+function pick(i) { manual = true; idx = Number(i); draw(); }
+
+function assign() {
+  var v = people(); if (!v.length) return;
+  if (!stack.length) { alert('先に「ゴール通過」を押してください。'); return; }
+  var t = stack[selT], p = v[idx];
+  var go = function () {
+    App.add('goal', p.bib, t);
+    stack.splice(selT, 1); saveStack();
+    manual = false; draw();
+  };
+  var val = App.label(p, 'g');
+  if (val !== '未') App.confirm('上書きの確認', 'Bib ' + p.bib + ' は記録済みです（' + val + '）。' + t + ' で上書きしますか？', go);
+  else go();
+}
+
+function df() {
+  var v = people(); if (!v.length) return; var p = v[idx];
+  App.confirm('DF（途中棄権）の確認', 'Bib ' + p.bib + '（' + p.name + '）を DF にしますか？', function () {
+    App.add('status', p.bib, 'DF'); manual = false; draw();
+  });
+}
+
+App.init(draw);
+</script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+{
+  "name": "十大戦 計測",
+  "short_name": "計測",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#f4f6f9",
+  "theme_color": "#2b6cb0"
+}
