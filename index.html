@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>計測</title>
+<style>
+  body { font-family: sans-serif; margin: 0 auto; padding: 10px; max-width: 480px; }
+  button { font-size: 18px; border-radius: 10px; border: 1px solid #999; background: #fff; }
+  .hide { display: none; }
+  #head { display: flex; justify-content: space-between; align-items: center; padding: 8px; border-radius: 10px; background: #eee; user-select: none; }
+  #head.ng { background: #fcc; }
+  #run { font-size: 28px; font-weight: bold; }
+  .big { width: 100%; height: 90px; font-size: 28px; font-weight: bold; color: #fff; border: none; margin: 8px 0; }
+  .nav { display: flex; gap: 8px; } .nav button { flex: 1; height: 50px; }
+  .runner { text-align: center; margin: 6px 0; border: 1px solid #ccc; border-radius: 10px; padding: 4px; }
+  .runner .bib { font-size: 44px; font-weight: bold; min-height: 52px; }
+  .gray { color: #aaa; }
+  .keys { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; } .keys button { height: 54px; font-size: 24px; }
+  .row { display: flex; justify-content: space-between; align-items: center; padding: 6px; background: #f4f4f4; border-radius: 6px; margin: 3px 0; font-family: monospace; }
+  .label { font-size: 13px; color: #666; margin: 8px 0 2px; }
+  #err { color: #c00; min-height: 20px; font-weight: bold; }
+</style>
+</head>
+<body>
+
+<!-- 担当の選択 -->
+<div id="pick">
+  <p>担当を選んでください</p>
+  <div style="display:flex; gap:8px">
+    <div style="flex:1"><p>スタート</p>
+      <button onclick="pick('start',1)">SW1</button> <button onclick="pick('start',2)">SW2</button> <button onclick="pick('start',3)">SW3</button></div>
+    <div style="flex:1"><p>ゴール</p>
+      <button onclick="pick('goal',1)">SW1</button> <button onclick="pick('goal',2)">SW2</button> <button onclick="pick('goal',3)">SW3</button></div>
+  </div>
+</div>
+
+<!-- 計測画面 -->
+<div id="main" class="hide">
+  <div id="head">
+    <div><div id="role"></div><div id="listAt" style="font-size:12px"></div></div>
+    <div id="run"></div>
+    <div id="unsent" onclick="toggleUnsent()"></div>
+  </div>
+  <div id="unsentList" class="hide"></div>
+
+  <!-- スタート係 -->
+  <div id="startPart" class="hide">
+    <div class="label">次の選手</div>
+    <div class="runner"><div class="bib" id="sBib"></div><div id="sName"></div></div>
+    <div class="nav"><button onclick="move(-1)">◀</button><button onclick="move(1)">▶</button></div>
+    <button class="big" style="background:#2a7" onclick="startPush()">スタート</button>
+  </div>
+
+  <!-- ゴール係 -->
+  <div id="goalPart" class="hide">
+    <button class="big" style="background:#c33" onclick="goalPush()">ゴール</button>
+    <div class="label">ストック（古い順）</div>
+    <div id="stock"></div>
+    <div class="runner"><div class="bib" id="gBib"></div><div id="gName"></div></div>
+    <div id="choices"></div>
+    <div class="keys">
+      <button onclick="key('1')">1</button><button onclick="key('2')">2</button><button onclick="key('3')">3</button>
+      <button onclick="key('4')">4</button><button onclick="key('5')">5</button><button onclick="key('6')">6</button>
+      <button onclick="key('7')">7</button><button onclick="key('8')">8</button><button onclick="key('9')">9</button>
+      <button onclick="key('消')">消</button><button onclick="key('0')">0</button><button onclick="key('次')">次</button>
+    </div>
+    <button style="width:100%; height:56px; margin-top:8px; font-weight:bold" onclick="goalOk()">確定</button>
+  </div>
+
+  <div id="err"></div>
+  <div class="label">直前の記録</div>
+  <div id="log"></div>
+  <button id="undoBtn" class="hide" style="width:100%; height:40px; font-size:15px" onclick="undo()">直前の確定を取り消す（時刻はストックに戻る）</button>
+</div>
+
+<script>
+// ===== 設定 =====
+const API_URL = 'https://script.google.com/macros/s/AKfycbwyUkYetYxrZenToZf-AaHQ162VldFU1v56o1XCCUYLeMpyvwHOJzQONXBtK5wYDw5B/exec';
+
+// ===== 端末に保存するデータ =====
+// S.role 'start'|'goal'  S.timer 1〜3  S.key 合言葉
+// S.run 本目  S.relay リレーか  S.list 選手リスト（g性別 no順番/走順 bib name team）  S.listAt 取得時刻
+// S.cur スタート係の表示中の選手  S.last ゴール係が最後に確定した選手  S.stock ストック
+// S.recs 記録（sent:送信済み  undone:取り消し済み）
+let S = JSON.parse(localStorage.getItem('timing') || '{}');
+S.list = S.list || []; S.stock = S.stock || []; S.recs = S.recs || []; S.cur = S.cur || 0;
+let online = true;
+let inp = '', fresh = true;   // ゴール係の入力欄（fresh=候補を薄字で出している状態）
+const save = () => localStorage.setItem('timing', JSON.stringify(S));
+const $ = id => document.getElementById(id);
+
+function now() {
+  const d = new Date(), p = (n, k) => String(n).padStart(k, '0');
+  return p(d.getHours(), 2) + ':' + p(d.getMinutes(), 2) + ':' + p(d.getSeconds(), 2) + '.' + p(d.getMilliseconds(), 3);
+}
+function err(msg) { $('err').textContent = msg || ''; }
+
+// ===== 担当の選択（上部を1秒長押しで戻る）=====
+function pick(role, timer) { S.role = role; S.timer = timer; if (role === 'goal') suggest(S.last ?? -1); save(); draw(); }
+let pressTimer;
+$('head').addEventListener('pointerdown', () => pressTimer = setTimeout(() => { S.role = null; save(); draw(); }, 1000));
+$('head').addEventListener('pointerup', () => clearTimeout(pressTimer));
+$('head').addEventListener('pointerleave', () => clearTimeout(pressTimer));
+
+function addRec(type, p, value, leg) {
+  const r = { id: Date.now() + '-' + Math.random(), run: S.run, type: type, timer: S.timer, g: p.g, bib: p.bib, leg: leg || '', value: value, sent: false };
+  S.recs.push(r); return r;
+}
+// 有効なゴール記録（取り消し・消去を除く）
+const goals = () => S.recs.filter(x => x.type === 'goal' && x.run === S.run && !x.undone && x.value !== '');
+
+// ===== スタート係 =====
+function move(d) { S.cur = Math.max(0, Math.min(S.list.length - 1, S.cur + d)); save(); draw(); }
+function startPush() {
+  const p = S.list[S.cur]; if (!p) return;
+  addRec('start', p, now());
+  move(1); sync();
+}
+
+// ===== ゴール係 =====
+function goalPush() { S.stock.push(now()); err(''); save(); draw(); }
+function delStock(i) { S.stock.splice(i, 1); save(); draw(); }
+const hasGoal = p => goals().some(x => x.g === p.g && x.bib === p.bib);
+const legsDone = (g, bib) => goals().filter(x => x.g === g && x.bib === bib).length;
+
+// 候補：最後に確定した選手より後ろで、まだゴールしていない選手（リレーは候補なし）
+function suggest(from) {
+  inp = ''; fresh = true;
+  if (S.relay) return;
+  const i = S.list.findIndex((p, k) => k > from && !hasGoal(p));
+  if (i >= 0) inp = S.list[i].bib;
+}
+function key(k) {
+  if (k === '消') { inp = ''; fresh = false; }
+  else if (k === '次') { const i = S.list.findIndex(p => p.bib === inp); suggest(i >= 0 ? i : (S.last ?? -1)); }
+  else { if (fresh) { inp = ''; fresh = false; } if (inp.length < 4) inp += k; }
+  $('choices').innerHTML = ''; err(''); draw();
+}
+
+// 打った番号に当たる選手（リレーは性別ごとに、次に来る走者）
+function targets(bib) {
+  if (!S.relay) return S.list.filter(p => p.bib === bib);
+  const gs = [...new Set(S.list.filter(p => p.bib === bib).map(p => p.g))];
+  return gs.map(g => S.list.find(p => p.g === g && p.bib === bib && p.no === legsDone(g, bib) + 1) || { g: g, bib: bib, full: true });
+}
+function goalOk(g) {
+  if (!S.stock.length) return err('ストックがありません');
+  let t = targets(inp);
+  if (g) t = t.filter(p => p.g === g);
+  if (!t.length) return err('Bib ' + (inp || '-') + ' はリストにありません');
+  if (t.length > 1) {   // 男女で同じ番号があるときは選ばせる
+    $('choices').innerHTML = t.map(p => `<button style="width:100%;height:50px;margin:3px 0" onclick="goalOk('${p.g}')">${p.g} ${p.bib} ${p.team || ''}</button>`).join('');
+    return;
+  }
+  const p = t[0];
+  if (p.full) return err('Bib ' + p.bib + ' は全員ゴール済みです');
+  if (!S.relay && hasGoal(p)) return err('Bib ' + p.bib + ' は確定済みです');
+  addRec('goal', p, S.stock.shift(), S.relay ? p.no : '');
+  S.last = S.list.indexOf(p);
+  $('choices').innerHTML = ''; err('');
+  suggest(S.last); save(); draw(); sync();
+}
+// 直前の確定を取り消す：時刻をストックの先頭に戻し、送信済みならシートの欄を消す
+function undo() {
+  const r = goals().pop(); if (!r) return;
+  r.undone = true;
+  if (r.sent) S.recs.push({ ...r, id: Date.now() + '-u', value: '', sent: false, undone: true });
+  S.stock.unshift(r.value);
+  inp = r.bib; fresh = false; save(); draw(); sync();
+}
+
+// ===== 未送信の一覧 =====
+function toggleUnsent() { $('unsentList').classList.toggle('hide'); draw(); }
+
+// ===== 送信と受信 =====
+let busy = false, again = false;   // 送信が重ならないようにする（送信中に押されたら、終わってからもう一度送る）
+async function sync() {
+  save();
+  if (busy) { again = true; return; }
+  busy = true;
+  if (!S.key) { S.key = prompt('合言葉を入れてください') || ''; save(); }
+  try {
+    const todo = S.recs.filter(x => !x.sent && !(x.undone && x.value !== ''));   // 取り消した未送信の記録は送らない
+    if (todo.length) {
+      const res = await (await fetch(API_URL, { method: 'POST', body: JSON.stringify({ key: S.key, records: todo }) })).json();
+      if (!res.ok) throw new Error(res.message);
+      S.recs.forEach(x => {
+        if (!res.done.includes(x.id)) return;
+        x.sent = true;
+        if (x.undone && x.value !== '') S.recs.push({ ...x, id: Date.now() + '-u', value: '', sent: false });   // 送信中に取り消した分を消しに行く
+      });
+    }
+    const res = await (await fetch(API_URL + '?key=' + encodeURIComponent(S.key))).json();
+    if (!res.ok) throw new Error(res.message);
+    if (res.run !== S.run) { S.cur = 0; S.last = -1; S.stock = []; }   // 本目が変わったら最初から
+    S.run = res.run; S.relay = res.relay; S.list = res.list; S.listAt = now().slice(0, 5);
+    online = true;
+  } catch (e) {
+    online = false;
+    if (String(e.message).includes('合言葉')) { S.key = ''; err(e.message); }
+  }
+  busy = false;
+  save(); draw();
+  if (again) { again = false; sync(); }
+}
+
+// ===== 画面の描き直し =====
+function label(p) { return p.name ? (S.relay ? `${p.g} ${p.team} ${p.no}走 ${p.name}` : `${p.name}（${p.team}）`) : ''; }
+function draw() {
+  $('pick').classList.toggle('hide', !!S.role);
+  $('main').classList.toggle('hide', !S.role);
+  if (!S.role) return;
+  const isGoal = S.role === 'goal';
+  $('role').textContent = (isGoal ? 'ゴール' : 'スタート') + ' SW' + S.timer;
+  $('run').textContent = (S.run || '?') + '本目';
+  $('listAt').textContent = 'リスト取得 ' + (S.listAt || '未取得');
+  const unsent = S.recs.filter(x => !x.sent && !(x.undone && x.value !== ''));
+  $('unsent').textContent = '未送信 ' + unsent.length;
+  $('head').classList.toggle('ng', !online);
+  $('unsentList').innerHTML = unsent.map(x => `<div class="row"><span>${x.run}本目 ${x.type === 'start' ? 'S' : 'G'} SW${x.timer} ${x.g} Bib${x.bib}${x.leg ? ' ' + x.leg + '走' : ''}</span><span>${x.value || '（消去）'}</span></div>`).join('') || '<p>未送信はありません</p>';
+  $('startPart').classList.toggle('hide', isGoal);
+  $('goalPart').classList.toggle('hide', !isGoal);
+  $('undoBtn').classList.toggle('hide', !isGoal);
+
+  if (!isGoal) {
+    const p = S.list[S.cur];
+    $('sBib').textContent = p ? p.bib : '-';
+    $('sName').textContent = p ? label(p) : 'リストがありません';
+  } else {
+    $('stock').innerHTML = S.stock.map((t, i) => `<div class="row"><span>${t}</span><button onclick="delStock(${i})">×</button></div>`).join('') || '<p>なし</p>';
+    $('gBib').textContent = inp || '-';
+    $('gBib').classList.toggle('gray', fresh);
+    const t = targets(inp);
+    $('gName').textContent = t.length === 1 ? (t[0].full ? '全員ゴール済み' : label(t[0])) : (t.length > 1 ? '男女に同じ番号があります' : (inp ? 'リストにありません' : ''));
+  }
+  const mine = S.recs.filter(x => x.type === (isGoal ? 'goal' : 'start') && !x.undone);
+  $('log').innerHTML = mine.slice(-3).reverse().map(x => `<div class="row"><span>${x.g || ''} Bib${x.bib}${x.leg ? ' ' + x.leg + '走' : ''}</span><span>${x.value}</span></div>`).join('');
+}
+
+// ===== 起動 =====
+if (S.role === 'goal') suggest(S.last ?? -1);
+draw();
+sync();
+setInterval(sync, 15000);   // 15秒ごとに送信と受信
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+</script>
+</body>
+</html>
